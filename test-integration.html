@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LUMOS数据管理集成测试</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+    <script src="https://unpkg.com/dexie@3.2.4/dist/dexie.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: linear-gradient(to bottom right, #EFF6FF, #E0E7FF);
+        }
+        h1 {
+            color: #4F46E5;
+        }
+        .test-container {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        .test-result {
+            padding: 10px;
+            margin: 5px 0;
+            border-radius: 4px;
+        }
+        .test-pass {
+            background: #D1FAE5;
+            color: #065F46;
+            border-left: 4px solid #10B981;
+        }
+        .test-fail {
+            background: #FEE2E2;
+            color: #991B1B;
+            border-left: 4px solid #EF4444;
+        }
+        .summary {
+            background: #DBEAFE;
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 20px;
+            border-left: 4px solid #3B82F6;
+        }
+        button {
+            background: #4F46E5;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-right: 10px;
+        }
+        button:hover {
+            background: #4338CA;
+        }
+        #progress {
+            margin-top: 20px;
+        }
+        .progress-bar {
+            width: 100%;
+            height: 30px;
+            background: #E5E7EB;
+            border-radius: 15px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #4F46E5, #7C3AED);
+            width: 0%;
+            transition: width 0.3s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧪 LUMOS数据管理集成测试</h1>
+    
+    <div class="test-container">
+        <h2>测试控制</h2>
+        <button onclick="runAllTests()">运行所有测试</button>
+        <button onclick="clearDatabase()">清空数据库</button>
+        <button onclick="clearResults()">清空结果</button>
+    </div>
+
+    <div id="progress" style="display:none;">
+        <div class="progress-bar">
+            <div class="progress-fill" id="progressBar">0%</div>
+        </div>
+        <div id="progressText"></div>
+    </div>
+
+    <div id="results" class="test-container">
+        <h2>测试结果</h2>
+        <div id="testResults"></div>
+    </div>
+
+    <div id="summary" class="summary" style="display:none;">
+        <h3>测试汇总</h3>
+        <div id="summaryContent"></div>
+    </div>
+
+    <script>
+        const ENCRYPTION_KEY = 'LUMOS_OPTICAL_SYSTEM_2025';
+        let testResults = [];
+        let db;
+
+        // 初始化数据库
+        class TestDatabase extends Dexie {
+            constructor() {
+                super('LumosTestDB');
+                this.version(1).stores({
+                    customers: 'id, customer_number, name',
+                    prescription_records: 'id, customer_id, record_number',
+                    photos: 'id, customer_id',
+                    lens_options: 'id, option_name',
+                    lens_brands: 'id, brand_name',
+                    system_settings: 'id, user_id'
+                });
+            }
+        }
+
+        // 加密解密函数
+        function encryptData(data) {
+            const jsonString = JSON.stringify(data);
+            return CryptoJS.AES.encrypt(jsonString, ENCRYPTION_KEY).toString();
+        }
+
+        function decryptData(encryptedData) {
+            try {
+                const bytes = CryptoJS.AES.decrypt(encryptedData, ENCRYPTION_KEY);
+                const decryptedString = bytes.toString(CryptoJS.enc.Utf8);
+                return JSON.parse(decryptedString);
+            } catch (error) {
+                return null;
+            }
+        }
+
+        // 测试函数
+        async function test(name, fn) {
+            try {
+                await fn();
+                addTestResult(name, true);
+                return true;
+            } catch (error) {
+                addTestResult(name, false, error.message);
+                return false;
+            }
+        }
+
+        function addTestResult(name, passed, error = '') {
+            testResults.push({ name, passed, error });
+            const resultsDiv = document.getElementById('testResults');
+            const resultDiv = document.createElement('div');
+            resultDiv.className = passed ? 'test-result test-pass' : 'test-result test-fail';
+            resultDiv.innerHTML = `
+                <strong>${passed ? '✅' : '❌'} ${name}</strong>
+                ${error ? `<br><small>错误: ${error}</small>` : ''}
+            `;
+            resultsDiv.appendChild(resultDiv);
+        }
+
+        function updateProgress(current, total, text) {
+            const progress = document.getElementById('progress');
+            const progressBar = document.getElementById('progressBar');
+            const progressText = document.getElementById('progressText');
+            
+            progress.style.display = 'block';
+            const percentage = (current / total * 100).toFixed(0);
+            progressBar.style.width = percentage + '%';
+            progressBar.textContent = percentage + '%';
+            progressText.textContent = text;
+        }
+
+        // 主测试流程
+        async function runAllTests() {
+            clearResults();
+            testResults = [];
+            
+            try {
+                // 初始化数据库
+                db = new TestDatabase();
+                await db.open();
+                
+                let currentTest = 0;
+                const totalTests = 15;
+
+                // 测试1: 数据库初始化
+                updateProgress(++currentTest, totalTests, '测试1: 数据库初始化');
+                await test('数据库应成功初始化', async () => {
+                    if (!db.isOpen()) throw new Error('数据库未打开');
+                });
+
+                // 测试2: 插入测试数据
+                updateProgress(++currentTest, totalTests, '测试2: 插入测试数据');
+                await test('应成功插入测试数据', async () => {
+                    await db.customers.bulkAdd([
+                        { id: '1-abc', customer_number: 'C250101001', name: '张三' },
+                        { id: '2-def', customer_number: 'C250102002', name: '李四' }
+                    ]);
+                    await db.prescription_records.add({
+                        id: 'r1-abc', customer_id: '1-abc', record_number: 'R250101001'
+                    });
+                    await db.lens_brands.add({
+                        id: 'lb1', brand_name: '强生', brand_type: 'daily'
+                    });
+                    
+                    const count = await db.customers.count();
+                    if (count !== 2) throw new Error(`顾客数量错误: ${count}`);
+                });
+
+                // 测试3: 数据导出
+                updateProgress(++currentTest, totalTests, '测试3: 数据导出');
+                let exportedData;
+                await test('应成功导出所有数据', async () => {
+                    const data = {
+                        customers: await db.customers.toArray(),
+                        prescription_records: await db.prescription_records.toArray(),
+                        photos: await db.photos.toArray(),
+                        lens_options: await db.lens_options.toArray(),
+                        lens_brands: await db.lens_brands.toArray(),
+                        system_settings: await db.system_settings.toArray(),
+                        export_date: new Date().toISOString(),
+                        version: '2.0'
+                    };
+                    
+                    const encrypted = encryptData(data);
+                    exportedData = JSON.stringify({ encrypted_data: encrypted });
+                    
+                    if (!exportedData) throw new Error('导出失败');
+                    if (exportedData.length < 100) throw new Error('导出数据过短');
+                });
+
+                // 测试4: 加密验证
+                updateProgress(++currentTest, totalTests, '测试4: 加密验证');
+                await test('导出的数据应正确加密', async () => {
+                    const parsed = JSON.parse(exportedData);
+                    if (!parsed.encrypted_data) throw new Error('缺少encrypted_data');
+                });
+
+                // 测试5: 解密验证
+                updateProgress(++currentTest, totalTests, '测试5: 解密验证');
+                let decryptedData;
+                await test('加密的数据应能正确解密', async () => {
+                    const parsed = JSON.parse(exportedData);
+                    decryptedData = decryptData(parsed.encrypted_data);
+                    
+                    if (!decryptedData) throw new Error('解密失败');
+                    if (!decryptedData.customers) throw new Error('缺少customers表');
+                    if (decryptedData.customers.length !== 2) {
+                        throw new Error(`顾客数量错误: ${decryptedData.customers.length}`);
+                    }
+                });
+
+                // 测试6: 数据完整性
+                updateProgress(++currentTest, totalTests, '测试6: 数据完整性验证');
+                await test('解密后的数据应包含所有表', async () => {
+                    if (!Array.isArray(decryptedData.customers)) throw new Error('缺少customers');
+                    if (!Array.isArray(decryptedData.prescription_records)) throw new Error('缺少prescription_records');
+                    if (!Array.isArray(decryptedData.photos)) throw new Error('缺少photos');
+                    if (!Array.isArray(decryptedData.lens_options)) throw new Error('缺少lens_options');
+                    if (!Array.isArray(decryptedData.lens_brands)) throw new Error('缺少lens_brands');
+                    if (!Array.isArray(decryptedData.system_settings)) throw new Error('缺少system_settings');
+                });
+
+                // 测试7: 版本信息
+                updateProgress(++currentTest, totalTests, '测试7: 版本信息验证');
+                await test('应包含正确的版本信息', async () => {
+                    if (decryptedData.version !== '2.0') {
+                        throw new Error(`版本错误: ${decryptedData.version}`);
+                    }
+                    if (!decryptedData.export_date) throw new Error('缺少导出时间');
+                });
+
+                // 测试8: 隐形眼镜品牌数据
+                updateProgress(++currentTest, totalTests, '测试8: 隐形眼镜品牌数据验证');
+                await test('应正确导出隐形眼镜品牌数据', async () => {
+                    if (decryptedData.lens_brands.length !== 1) {
+                        throw new Error(`品牌数量错误: ${decryptedData.lens_brands.length}`);
+                    }
+                    if (decryptedData.lens_brands[0].brand_name !== '强生') {
+                        throw new Error(`品牌名称错误: ${decryptedData.lens_brands[0].brand_name}`);
+                    }
+                });
+
+                // 测试9: 合并模式导入 - 添加新数据
+                updateProgress(++currentTest, totalTests, '测试9: 合并模式 - 添加新数据');
+                await test('合并模式应添加新数据', async () => {
+                    await db.customers.bulkPut([
+                        { id: '3-ghi', customer_number: 'C250103003', name: '王五' }
+                    ]);
+                    
+                    const count = await db.customers.count();
+                    if (count !== 3) throw new Error(`顾客数量应为3，实际: ${count}`);
+                });
+
+                // 测试10: 合并模式导入 - 更新现有数据
+                updateProgress(++currentTest, totalTests, '测试10: 合并模式 - 更新数据');
+                await test('合并模式应更新现有数据', async () => {
+                    await db.customers.bulkPut([
+                        { id: '1-abc', customer_number: 'C250101001', name: '张三（已更新）' }
+                    ]);
+                    
+                    const customer = await db.customers.get('1-abc');
+                    if (customer.name !== '张三（已更新）') {
+                        throw new Error(`名称未更新: ${customer.name}`);
+                    }
+                });
+
+                // 测试11: 替换模式导入准备
+                updateProgress(++currentTest, totalTests, '测试11: 替换模式 - 清空数据');
+                await test('替换模式应清空现有数据', async () => {
+                    await db.customers.clear();
+                    const count = await db.customers.count();
+                    if (count !== 0) throw new Error(`清空失败，剩余: ${count}`);
+                });
+
+                // 测试12: 替换模式导入执行
+                updateProgress(++currentTest, totalTests, '测试12: 替换模式 - 导入新数据');
+                await test('替换模式应导入新数据', async () => {
+                    await db.customers.bulkAdd(decryptedData.customers);
+                    const count = await db.customers.count();
+                    if (count !== 2) throw new Error(`导入数量错误: ${count}`);
+                });
+
+                // 测试13: 数据恢复验证
+                updateProgress(++currentTest, totalTests, '测试13: 数据恢复验证');
+                await test('恢复的数据应与原数据一致', async () => {
+                    const customers = await db.customers.toArray();
+                    const original = decryptedData.customers;
+                    
+                    if (customers.length !== original.length) {
+                        throw new Error('数据数量不一致');
+                    }
+                    
+                    const customer1 = customers.find(c => c.id === '1-abc');
+                    if (!customer1 || customer1.name !== '张三') {
+                        throw new Error('数据内容不一致');
+                    }
+                });
+
+                // 测试14: 大量数据测试
+                updateProgress(++currentTest, totalTests, '测试14: 大量数据处理');
+                await test('应能处理大量数据导出', async () => {
+                    await db.customers.clear();
+                    const largeData = [];
+                    for (let i = 0; i < 500; i++) {
+                        largeData.push({
+                            id: `test-${i}`,
+                            customer_number: `C${i.toString().padStart(10, '0')}`,
+                            name: `测试顾客${i}`
+                        });
+                    }
+                    await db.customers.bulkAdd(largeData);
+                    
+                    const data = {
+                        customers: await db.customers.toArray(),
+                        prescription_records: [],
+                        photos: [],
+                        lens_options: [],
+                        lens_brands: [],
+                        system_settings: [],
+                        export_date: new Date().toISOString(),
+                        version: '2.0'
+                    };
+                    
+                    const encrypted = encryptData(data);
+                    const exported = JSON.stringify({ encrypted_data: encrypted });
+                    
+                    if (exported.length < 10000) throw new Error('导出数据过小');
+                });
+
+                // 测试15: 完整流程验证
+                updateProgress(++currentTest, totalTests, '测试15: 完整流程验证');
+                await test('完整的导出-导入流程应正常工作', async () => {
+                    // 1. 清空并插入测试数据
+                    await db.customers.clear();
+                    await db.customers.bulkAdd([
+                        { id: 'final-1', customer_number: 'C999', name: '最终测试1' },
+                        { id: 'final-2', customer_number: 'C998', name: '最终测试2' }
+                    ]);
+                    
+                    // 2. 导出
+                    const exportData = {
+                        customers: await db.customers.toArray(),
+                        prescription_records: [],
+                        photos: [],
+                        lens_options: [],
+                        lens_brands: [],
+                        system_settings: [],
+                        export_date: new Date().toISOString(),
+                        version: '2.0'
+                    };
+                    const encrypted = encryptData(exportData);
+                    const exported = JSON.stringify({ encrypted_data: encrypted });
+                    
+                    // 3. 清空
+                    await db.customers.clear();
+                    
+                    // 4. 导入
+                    const parsed = JSON.parse(exported);
+                    const decrypted = decryptData(parsed.encrypted_data);
+                    await db.customers.bulkAdd(decrypted.customers);
+                    
+                    // 5. 验证
+                    const final = await db.customers.toArray();
+                    if (final.length !== 2) throw new Error('最终数据数量错误');
+                    if (!final.some(c => c.name === '最终测试1')) throw new Error('数据丢失');
+                });
+
+                updateProgress(totalTests, totalTests, '所有测试完成！');
+                showSummary();
+                
+            } catch (error) {
+                console.error('测试执行错误:', error);
+                addTestResult('测试执行', false, error.message);
+            }
+        }
+
+        function showSummary() {
+            const passed = testResults.filter(r => r.passed).length;
+            const failed = testResults.filter(r => !r.passed).length;
+            const total = testResults.length;
+            const percentage = ((passed / total) * 100).toFixed(2);
+            
+            const summaryDiv = document.getElementById('summary');
+            const summaryContent = document.getElementById('summaryContent');
+            
+            summaryDiv.style.display = 'block';
+            summaryContent.innerHTML = `
+                <p><strong>总测试数:</strong> ${total}</p>
+                <p><strong>通过:</strong> <span style="color: #059669">${passed} ✅</span></p>
+                <p><strong>失败:</strong> <span style="color: #DC2626">${failed} ❌</span></p>
+                <p><strong>通过率:</strong> ${percentage}%</p>
+                ${failed === 0 ? 
+                    '<p style="color: #059669; font-weight: bold;">🎉 所有测试通过！数据管理功能验证完成。</p>' :
+                    '<p style="color: #DC2626; font-weight: bold;">⚠️ 部分测试失败，请查看详细信息。</p>'
+                }
+            `;
+        }
+
+        async function clearDatabase() {
+            if (confirm('确定要清空测试数据库吗？')) {
+                if (db) {
+                    await db.delete();
+                }
+                await Dexie.delete('LumosTestDB');
+                alert('数据库已清空');
+            }
+        }
+
+        function clearResults() {
+            document.getElementById('testResults').innerHTML = '';
+            document.getElementById('summary').style.display = 'none';
+            document.getElementById('progress').style.display = 'none';
+        }
+
+        // 页面加载完成后的提示
+        window.onload = () => {
+            console.log('LUMOS数据管理集成测试已就绪');
+            console.log('点击"运行所有测试"按钮开始测试');
+        };
+    </script>
+</body>
+</html>
